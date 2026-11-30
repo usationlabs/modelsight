@@ -28,7 +28,7 @@
 #   examples/kv-transfer/prepare_local_vllm.sh /Users/bashorun/usation/vllm-peer-stage \
 #       3332daf8fe613c0e3d7c06f42b12e95eb450aa1e local_vllm_peer_stage.tar.gz
 #   uv run ms build -f examples/kv-transfer/h6.yaml
-# Run, with streamed logs (about 5 h at most; run rdma_smoke.yaml and h6_smoke.yaml first):
+# Run, with streamed logs (about 3 h 15 min; 5 h timeout):
 #   uv run ms run -f examples/kv-transfer/h6.yaml --detach
 target: modal
 gpu: A100-80GB:2

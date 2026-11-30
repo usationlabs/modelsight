@@ -1,17 +1,11 @@
-# The peer-stage image plus RDMA userspace, for the two-node H6 runs
-# (rdma_smoke.yaml, h6*.yaml). Everything down to the vLLM overlay is
-# Dockerfile.peer_stage (upstream main at VLLM_SHA with the files of the local
-# peer-stage worktree from ./local_vllm_peer_stage.tar.gz laid over its
-# precompiled install; run prepare_local_vllm.sh first, see the experiment
-# headers). It is repeated here because a Dockerfile cannot extend another one.
+# The H6 image (h6.yaml): upstream vLLM main at VLLM_SHA, with the files of the
+# local peer-stage checkout from ./local_vllm_peer_stage.tar.gz laid over its
+# precompiled install (run prepare_local_vllm.sh first, see h6.yaml).
 #
-# Added: rdma-core and the verbs tools (ib_write_bw, ibv_devinfo) so the
-# containers can talk RDMA, and ucx-utils (ucx_info, ucx_perftest) for the
-# smoke test. The nixl wheel brings its own UCX; the apt one is only a tool.
-# Which UCX NIXL loads, and whether it has IB transports, is printed at build
-# time (ucx_report.sh). There is no IB device while building, so that report
-# shows modules and linked libraries, not devices; the device list is printed
-# again by rdma_smoke.yaml on a real node.
+# It also carries RDMA userspace (rdma-core, the verbs tools, ucx-utils) from a
+# two-node attempt that Modal's GPU limits ruled out; H6 runs on one node and
+# skips the RDMA gate. ucx_report.sh prints, at build time, which UCX the nixl
+# wheel loads.
 
 FROM nvidia/cuda:13.2.1-devel-ubuntu24.04
 
@@ -51,7 +45,7 @@ RUN cp -r /tmp/local_vllm/vllm/. /opt/venv/lib/python3.12/site-packages/vllm/ \
     && rm -rf /tmp/local_vllm /tmp/local_vllm.tar.gz
 
 # UCX error handling "none" for every Python process (Modal has no tcp/RDMA for
-# the default "peer" mode); the peer_stage_hook sitecustomize loads it too.
+# the default "peer" mode).
 COPY sitecustomize.py /opt/nixl-error-mode/sitecustomize.py
 
 # What UCX can this image use? Prints the system UCX (apt) and the UCX the nixl

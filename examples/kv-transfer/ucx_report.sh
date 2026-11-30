@@ -1,7 +1,7 @@
 #!/bin/bash
 # Which UCX can this image use: the apt one (a tool only) and the one the nixl
-# wheel loads. Run at build time (no IB device: modules and links only) and by
-# rdma_smoke.yaml on a node (devices too). Never fails.
+# wheel loads. Run at build time (no IB device: modules and links only). Never
+# fails.
 echo "== system UCX"
 ucx_info -v 2>&1 | head -8
 ucx_info -d 2>&1 | grep -E "Transport|Device" | sort | uniq -c

@@ -78,6 +78,6 @@ B sent `cpu` lookups every 0.5 s while AIPerf measured A.
 
 ## What this run does not answer
 
-1. **Deadline trim and skip:** neither fired. A's steps never got long enough, so the skip rule's 117/117 is easy: it never had to refuse anything. `h6_deadline.yaml` and `h6_skip.yaml` force those paths.
+1. **Deadline trim and skip:** neither fired. A's steps never got long enough, so the skip rule's 117/117 is easy: it never had to refuse anything. A run with `PEER_STAGE_DEADLINE` lowered, or with the skip rule on (`PEER_STAGE_RATE`), would force those paths.
 2. **RDMA:** reads went over NVLink inside one host. A two-node RDMA cluster needs 8 GPUs per node on Modal, which is more than the 10-GPU workspace limit allows. RDMA slows every pull, for peer and peer_stage alike, so the gap should hold. That is not yet measured.
 3. **The `stock` column** grows with load, like `on_a`, because A prefills in that path. It is not part of the staging comparison.

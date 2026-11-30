@@ -1,32 +1,22 @@
 #!/usr/bin/env bash
-# Copy the changed files of a local vLLM checkout into ./local_vllm, the build
-# context of Dockerfile.peer_lookup_compat. Scratch tooling: not committed.
+# Pack the files of a local vLLM checkout that differ from an upstream commit
+# into an archive, the build context Dockerfile.h6 lays over that commit's
+# precompiled install. The vllm/ Python files go over the install, and tests/
+# comes along. The branch changes Python only (no csrc), so the precompiled
+# kernels still match.
 #
-# What lands there is everything that differs from upstream/main in the checkout
-# (committed or not): the vllm/ Python files go over a precompiled upstream-main
-# install, and the whole tests/ tree comes along for the unit-test run. The
-# review-fix branch changes Python only (no csrc), so the main wheel's kernels
-# still match.
+#   examples/kv-transfer/prepare_local_vllm.sh /path/to/vllm base-sha archive-name
 #
-#   examples/kv-transfer/prepare_local_vllm.sh [/path/to/vllm] [base-sha] [archive-name]
-#
-# With no arguments: the review-fix worktree against upstream main 9df94b9977,
-# into local_vllm.tar.gz (Dockerfile.peer_lookup_compat). The peer-stage branch:
-#
-#   examples/kv-transfer/prepare_local_vllm.sh /Users/bashorun/usation/vllm-peer-stage \
-#       3332daf8fe613c0e3d7c06f42b12e95eb450aa1e local_vllm_peer_stage.tar.gz
-#
-# (Dockerfile.peer_stage; its base is the upstream commit the branch last merged,
-# whose precompiled wheel the image installs.) The archive name differs per
-# worktree so one build context holds both without clobbering.
+# For H6 (see h6.yaml): the peer-stage checkout, the upstream commit it last
+# merged, and local_vllm_peer_stage.tar.gz.
 #
 # The base must equal the `sources.VLLM.ref` of the experiment files and the
 # VLLM_SHA build arg; the Dockerfile fails the build otherwise.
 set -euo pipefail
-SRC="${1:-/Users/bashorun/usation/vllm-review-fixes}"
+SRC="${1:?usage: prepare_local_vllm.sh /path/to/vllm base-sha archive-name}"
 # The merge base the image installs (VLLM_SHA in the experiment files).
-BASE="${2:-9df94b99774f1a0e17716f26dbb4eac50cc66f7a}"
-ARCHIVE="${3:-local_vllm.tar.gz}"
+BASE="${2:?base sha}"
+ARCHIVE="${3:?archive name}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/local_vllm"
 

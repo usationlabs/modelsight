@@ -51,25 +51,92 @@ from urllib.parse import urlsplit
 from modelsight.probes import kv_peer_lookup as h4
 from modelsight.probes import kv_peer_load as h5
 from modelsight.probes import kv_transfer as kv
-from modelsight.probes.kv_offload_latency import (
-    EXPECTED_QWEN3_8B_BYTES_PER_TOKEN,
-    MIN_STORE_FRACTION,
-    Client,
-    counter,
-    nudge,
-    scrape,
-)
-from modelsight.probes.kv_peer_stage import (
-    RE_B_HIT,
-    RE_B_MISS,
-    RE_DONE,
-    RE_PINNED,
-    RE_SKIPPED,
-    RE_SUBMITTED,
-    RE_TRIMMED,
-)
 from modelsight.probes.kv_transfer import Servers
 from modelsight.probes.rdma_gate import classify_transports
+
+
+# vLLM client, metrics and peer-stage log lines ----------------------------
+
+MIN_STORE_FRACTION = 0.98
+EXPECTED_QWEN3_8B_BYTES_PER_TOKEN = 36 * 2 * 8 * 128 * 2  # layers, K+V, heads, dim, bf16
+
+RE_SUBMITTED = re.compile(
+    r"Peer stage submitted: pin=(\S+) staged=(\d+) in_place=(\d+) deadline_s=([\d.]+)"
+)
+RE_DONE = re.compile(r"Peer stage done: pin=(\S+) ok=(\S+) seconds=([\d.]+)")
+RE_TRIMMED = re.compile(r"Peer stage trimmed: pin=(\S+) reason=(\S+) kept_blocks=(\d+)")
+RE_SKIPPED = re.compile(r"Peer stage skipped: pin=(\S+) reason=(\S+) est_s=([\d.]+)")
+RE_PINNED = re.compile(r"Peer lookup_pin pinned (\d+) of (\d+) blocks as (\S+)")
+RE_B_HIT = re.compile(r"Peer lookup_pin hit for (\S+): (\d+) tokens under pin (\S+)")
+RE_B_MISS = re.compile(r"Peer lookup for (\S+) missed: (\S+)")
+
+
+@dataclass(frozen=True)
+class Client:
+    url: str
+    model: str
+
+    def open(self, body: dict, timeout: float = 600):
+        request = urllib.request.Request(
+            f"{self.url}/v1/completions",
+            data=json.dumps(
+                {"model": self.model, "temperature": 0, "stream": True, **body}
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            return urllib.request.urlopen(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            # The server's reason is in the body; without it a 400 says nothing.
+            detail = exc.read().decode(errors="replace")[:2000]
+            raise RuntimeError(f"{self.url} returned {exc.code}: {detail}") from exc
+
+    def ttft(self, prompt: list[int]) -> float:
+        """Seconds to the first streamed token of a 1-token completion."""
+        started = time.perf_counter()
+        first = None
+        with self.open({"prompt": prompt, "max_tokens": 1}) as response:
+            for line in response:
+                if first is None and line.startswith(b"data:") and b"[DONE]" not in line:
+                    first = time.perf_counter() - started
+        if first is None:
+            raise RuntimeError("the stream ended without a token")
+        return first
+
+
+def scrape(url: str) -> dict:
+    """Prometheus series summed over labels, plus the cache config labels."""
+    out: dict = {}
+    with urllib.request.urlopen(f"{url}/metrics", timeout=10) as response:
+        for line in response.read().decode().splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            name = line.split("{")[0].split(" ")[0]
+            if name == "vllm:cache_config_info":
+                for key in ("block_size", "num_gpu_blocks"):
+                    match = re.search(rf'{key}="(\d+)"', line)
+                    if match:
+                        out[key] = int(match.group(1))
+                continue
+            try:
+                out[name] = out.get(name, 0.0) + float(line.rsplit(" ", 1)[1])
+            except ValueError:
+                pass
+    return out
+
+
+def counter(metrics: dict, base: str) -> float:
+    return metrics.get(f"{base}_total", metrics.get(base, 0.0))
+
+
+def nudge(client: Client, rng: random.Random) -> None:
+    """A tiny request, so an idle engine takes a step and reports finished jobs."""
+    try:
+        client.ttft(kv.fresh_prompt(rng, 16))
+    except (OSError, RuntimeError):
+        pass
+
+
 
 # Fields and sources that only a real run can confirm. Each is the best available
 # source today; the run's records show which ones came back empty.
