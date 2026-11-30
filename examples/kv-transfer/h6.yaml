@@ -1,13 +1,12 @@
-# H6: does staging A's CPU-only blocks pay off under load, over RDMA?
+# H6: does staging A's CPU-only blocks pay off under load?
 #
-# vLLM's peer stage (design: handoff/peer-pin-cpu-stage-fallback.md): when part of a
-# prefix a peer asks for sits only in A's CPU offload tier, A copies it into fresh
-# GPU blocks before it replies, so B reads it over NIXL. A trims back to the GPU
-# part when the copy misses a deadline, and can skip the copy when B would compute
-# those tokens faster. H5 measured the GPU-only peer pin under load, but inside one
-# host over NVLink. Here A (node 0) and B (node 1) have one H100 each and NIXL reads
-# cross InfiniBand/RoCE; the probe fails the run unless B's UCX table shows an RDMA
-# transport. M0, the copy-latency baseline, was measured on A100.
+# vLLM's peer stage (design: vLLM docs/design/nixl_peer_lookup_pin.md): when part
+# of a prefix a peer asks for sits only in A's CPU offload tier, A copies it into
+# fresh GPU blocks before it replies, so B reads it over NIXL. A trims back to the
+# GPU part when the copy misses a deadline, and can skip the copy when B would
+# compute those tokens faster. Like H5, A and B share one node (A100-80GB:2, one
+# GPU each), so NIXL reads go over NVLink; a two-node RDMA cluster does not fit
+# the workspace's GPU limit. Results of the full run: H6_RESULTS.md.
 #
 # Per load level N (AIPerf agent sessions on A; 0, 8, 16, 32, 64, 128), the probe
 # builds each case's state on A while A is idle (every CPU state, one GPU-only

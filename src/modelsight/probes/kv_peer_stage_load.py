@@ -3,7 +3,7 @@
 Run as the bench of examples/kv-transfer/h6.yaml, on node 1 (B). A runs on node 0
 and B here, one GPU each, so NIXL reads go over the fabric. Both run
 MultiConnector(NixlConnector, OffloadingConnector) with peer_lookup on; A also
-runs peer_stage. Design: handoff/peer-pin-cpu-stage-benchmark.md.
+runs peer_stage. Results: examples/kv-transfer/H6_RESULTS.md.
 
 For each load level the probe builds the case states on A while A is idle, starts
 AIPerf against A, waits until A runs about min(N, 16) requests, and measures the
