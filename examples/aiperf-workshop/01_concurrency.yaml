@@ -1,0 +1,70 @@
+# 01: how does latency grow as you add concurrent users?
+#
+# AIPerf capability: --concurrency, a closed loop. AIPerf keeps exactly N requests
+# in flight and sends a new one the moment one finishes, so N is the number of
+# users who never stop asking. Throughput comes from the server, and latency is
+# what those N users feel.
+#
+# One vLLM server runs Qwen3-8B with --max-num-seqs 32: it decodes at most 32
+# requests at once. AIPerf sweeps N = 1 to 64 against it, 1024 tokens in and 128
+# out every time. Expect the cost of the 32-seat limit:
+#   - up to N = 32, each request still gets a seat: TTFT stays low and requests/s
+#     grows with N, though not in proportion, because a bigger batch steps slower
+#   - past N = 32, the extra requests wait for a seat: requests/s stops growing
+#     and TTFT rises with N
+# The point where requests/s flattens is the server's capacity. Experiments 02
+# and 03 find it first, then drive the server relative to it.
+#
+# Also shown: --warmup-request-count, which sends requests that are not
+# measured, so connection setup and first-request effects stay out of the numbers;
+# and --request-count, set to 10 requests per user (at least 40) so every level
+# reaches its concurrency and runs long enough to settle.
+#
+# Prepare once, with no GPU:  uv run ms build -f examples/aiperf-workshop/01_concurrency.yaml
+# Run:                        uv run ms run -f examples/aiperf-workshop/01_concurrency.yaml
+target: modal
+gpu: A100-80GB
+dockerfile: Dockerfile
+secrets: [HF_TOKEN]
+
+cache:
+  prefetch: [Qwen/Qwen3-8B]
+
+ready_url: http://localhost:8000/health
+ready_timeout: 20m
+timeout: 1h
+
+report:
+  - pip show vllm | grep -i '^version'
+  - nvidia-smi --query-gpu=name,driver_version --format=csv
+
+server: >-
+  vllm serve Qwen/Qwen3-8B
+  --port 8000
+  --max-model-len 16384
+  --max-num-seqs 32
+  --gpu-memory-utilization 0.90
+
+bench: |
+  bash <<'EOF'
+  common=(
+    --model Qwen/Qwen3-8B --tokenizer Qwen/Qwen3-8B
+    --url localhost:8000 --endpoint-type chat --streaming
+    --use-server-token-count --ui-type none --random-seed 42
+    --isl 1024 --isl-stddev 0 --osl 128 --osl-stddev 0
+    --extra-inputs '{"ignore_eos": true, "min_tokens": 128}'
+    --warmup-request-count 8
+  )
+  status=0
+  runs=()
+  for users in 1 2 4 8 16 32 64; do
+    requests=$(( users * 10 ))
+    [ "$requests" -lt 40 ] && requests=40
+    aiperf profile "${common[@]}" \
+      --concurrency "$users" --request-count "$requests" \
+      --artifact-dir "artifacts/users-$users" || status=1
+    runs+=("$users users=artifacts/users-$users")
+  done
+  python /opt/workshop/summarize.py table --out summary.md "${runs[@]}" || status=1
+  exit $status
+  EOF

@@ -1,0 +1,78 @@
+# 03: does the same average load hurt more when it arrives in bursts?
+#
+# AIPerf capability: --arrival-pattern. Every run sends the same average rate, 70%
+# of the server's capacity, and the same prompts. Only the gaps between requests
+# change:
+#
+#   constant     one request every 1/rate seconds, perfectly even
+#   poisson      random gaps; what independent users produce
+#   gamma 0.5    clustered arrivals (--arrival-smoothness 0.5)
+#   gamma 0.2    heavily clustered arrivals
+#
+# --arrival-smoothness 1.0 is Poisson; lower values pack requests into bursts
+# with longer pauses between them, as a retry storm or a batch job would. The
+# average load is the same in all four, so any difference in TTFT p99 is the
+# cost of burstiness alone. A benchmark that only ever sends constant traffic
+# will not see it.
+#
+# Prepare once, with no GPU:  uv run ms build -f examples/aiperf-workshop/03_arrival_patterns.yaml
+# Run:                        uv run ms run -f examples/aiperf-workshop/03_arrival_patterns.yaml
+target: modal
+gpu: A100-80GB
+dockerfile: Dockerfile
+secrets: [HF_TOKEN]
+
+cache:
+  prefetch: [Qwen/Qwen3-8B]
+
+ready_url: http://localhost:8000/health
+ready_timeout: 20m
+timeout: 1h
+
+report:
+  - pip show vllm | grep -i '^version'
+  - nvidia-smi --query-gpu=name,driver_version --format=csv
+
+server: >-
+  vllm serve Qwen/Qwen3-8B
+  --port 8000
+  --max-model-len 16384
+  --max-num-seqs 32
+  --gpu-memory-utilization 0.90
+
+bench: |
+  bash <<'EOF'
+  common=(
+    --model Qwen/Qwen3-8B --tokenizer Qwen/Qwen3-8B
+    --url localhost:8000 --endpoint-type chat --streaming
+    --use-server-token-count --ui-type none --random-seed 42
+    --isl 1024 --isl-stddev 0 --osl 128 --osl-stddev 0
+    --extra-inputs '{"ignore_eos": true, "min_tokens": 128}'
+    --warmup-request-count 8
+  )
+  status=0
+  # Capacity first: a burst of 64 users shows how many requests/s this server
+  # can finish. The loads below are fractions of that number, so the experiment
+  # makes sense on any GPU.
+  aiperf profile "${common[@]}" --concurrency 64 --request-count 256 \
+    --artifact-dir artifacts/capacity || exit 1
+  capacity=$(python /opt/workshop/summarize.py capacity artifacts/capacity) || exit 1
+  echo "capacity: $capacity requests/s"
+  rate=$(python -c "print(round($capacity * 0.7, 3))")
+  echo "driving every pattern at $rate requests/s"
+  runs=()
+  for pattern in constant poisson gamma-0.5 gamma-0.2; do
+    case "$pattern" in
+      constant)  shape=(--arrival-pattern constant) ;;
+      poisson)   shape=(--arrival-pattern poisson) ;;
+      gamma-*)   shape=(--arrival-pattern gamma --arrival-smoothness "${pattern#gamma-}") ;;
+    esac
+    aiperf profile "${common[@]}" \
+      --request-rate "$rate" "${shape[@]}" --request-count 400 \
+      --goodput "time_to_first_token:500 inter_token_latency:30" \
+      --artifact-dir "artifacts/$pattern" || status=1
+    runs+=("$pattern=artifacts/$pattern")
+  done
+  python /opt/workshop/summarize.py table --out summary.md "${runs[@]}" || status=1
+  exit $status
+  EOF

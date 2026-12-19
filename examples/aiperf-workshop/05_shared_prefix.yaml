@@ -1,0 +1,72 @@
+# 05: what happens when many prompts share a long prefix?
+#
+# AIPerf capability: shared prefixes. --num-prefix-prompts N makes a pool of N
+# long prefixes (--prefix-prompt-length tokens each) and starts every request with
+# one of them, picked at random, followed by a short prompt of its own. This is
+# how a fleet of users with the same few system prompts, or agents with the same
+# few tool descriptions, looks to a server.
+#
+# The run sweeps the pool size, 1, 16, 64 and 256 prefixes of 4,096 tokens, at
+# 16 concurrent users. With a pool of 1 every request after the first reuses
+# the cached prefix. As the pool grows, the prefixes stop fitting in the GPU's
+# KV cache (about 300,000 tokens here), vLLM evicts old ones, and more requests
+# prefill their whole prefix again, so TTFT rises. The table shows the share of
+# prompt tokens vLLM served from its cache next to the TTFT, from vLLM's own
+# /metrics counters. The prefix cache is emptied before each run so runs do not
+# help each other.
+#
+# Prepare once, with no GPU:  uv run ms build -f examples/aiperf-workshop/05_shared_prefix.yaml
+# Run:                        uv run ms run -f examples/aiperf-workshop/05_shared_prefix.yaml
+target: modal
+gpu: A100-80GB
+dockerfile: Dockerfile
+secrets: [HF_TOKEN]
+
+cache:
+  prefetch: [Qwen/Qwen3-8B]
+
+ready_url: http://localhost:8000/health
+ready_timeout: 20m
+timeout: 1h
+
+report:
+  - pip show vllm | grep -i '^version'
+  - nvidia-smi --query-gpu=name,driver_version --format=csv
+
+server: >-
+  VLLM_SERVER_DEV_MODE=1 vllm serve Qwen/Qwen3-8B
+  --port 8000
+  --max-model-len 16384
+  --max-num-seqs 32
+  --gpu-memory-utilization 0.90
+
+bench: |
+  bash <<'EOF'
+  # vLLM's counters of prompt tokens looked up in, and found in, the prefix cache.
+  counter() {
+    curl -s localhost:8000/metrics | awk -v name="$1" 'index($1, name) == 1 { total += $2 } END { print total + 0 }'
+  }
+  status=0
+  runs=()
+  for pool in 1 16 64 256; do
+    curl -s -X POST localhost:8000/reset_prefix_cache >/dev/null
+    queries=$(counter vllm:prefix_cache_queries_total)
+    hits=$(counter vllm:prefix_cache_hits_total)
+    aiperf profile \
+      --model Qwen/Qwen3-8B --tokenizer Qwen/Qwen3-8B \
+      --url localhost:8000 --endpoint-type chat --streaming \
+      --use-server-token-count --ui-type none --random-seed 42 \
+      --num-prefix-prompts "$pool" --prefix-prompt-length 4096 \
+      --isl 256 --isl-stddev 0 --osl 128 --osl-stddev 0 \
+      --extra-inputs '{"ignore_eos": true, "min_tokens": 128}' \
+      --concurrency 16 --request-count 320 \
+      --artifact-dir "artifacts/pool-$pool" || status=1
+    after_queries=$(counter vllm:prefix_cache_queries_total)
+    after_hits=$(counter vllm:prefix_cache_hits_total)
+    python -c "import sys; q = float(sys.argv[1]) - float(sys.argv[2]); h = float(sys.argv[3]) - float(sys.argv[4]); print(round(100 * h / q, 1) if q > 0 else '')" \
+      "$after_queries" "$queries" "$after_hits" "$hits" > "artifacts/pool-$pool/cache_hit_rate.txt"
+    runs+=("$pool prefixes=artifacts/pool-$pool")
+  done
+  python /opt/workshop/summarize.py table --out summary.md "${runs[@]}" || status=1
+  exit $status
+  EOF

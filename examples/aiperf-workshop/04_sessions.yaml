@@ -1,0 +1,77 @@
+# 04: what does prefix caching save in a multi-turn chat?
+#
+# AIPerf capability: sessions. With --conversation-num and --conversation-turn-mean
+# AIPerf plays whole conversations, not independent requests. Each turn sends the
+# whole history so far: the earlier questions and the answers the server really
+# gave. A turn's prompt is therefore the previous turn's prompt plus a bit more,
+# and --concurrency counts conversations in flight.
+#
+# Two vLLM servers share the GPU, with the same model and settings except for
+# prefix caching: one reuses the KV cache of a prompt it has already seen (port
+# 8000), the other recomputes everything (port 8001). AIPerf plays the same 24
+# conversations of 6 turns against each. The table of TTFT by turn is the result.
+# With caching, each turn only has to process the new part of the prompt, so
+# TTFT stays low as the history grows; without it, every turn processes the whole
+# history, so TTFT climbs with the turn number.
+#
+# This is the question the router experiments ask at a larger scale: where is a
+# prompt's prefix already cached, and what does it cost to miss it?
+#
+# Each server gets 42% of the GPU's memory. The second starts only after the first
+# is ready, so vLLM's memory check on each is not confused by the other loading.
+#
+# Prepare once, with no GPU:  uv run ms build -f examples/aiperf-workshop/04_sessions.yaml
+# Run:                        uv run ms run -f examples/aiperf-workshop/04_sessions.yaml
+target: modal
+gpu: A100-80GB
+dockerfile: Dockerfile
+secrets: [HF_TOKEN]
+
+cache:
+  prefetch: [Qwen/Qwen3-8B]
+
+ready_url: http://localhost:8000/health
+ready_timeout: 20m
+timeout: 1h
+
+report:
+  - pip show vllm | grep -i '^version'
+  - nvidia-smi --query-gpu=name,driver_version --format=csv
+
+server: |
+  bash <<'EOF'
+  serve() {
+    # $1 name, $2 port, $3 the prefix caching flag
+    vllm serve Qwen/Qwen3-8B --port "$2" "$3" \
+      --max-model-len 16384 --max-num-seqs 32 --gpu-memory-utilization 0.42 \
+      2>&1 | sed -u "s/^/[$1] /"
+  }
+  serve cache-on 8000 --enable-prefix-caching &
+  until curl -sf localhost:8000/health >/dev/null; do sleep 5; done
+  serve cache-off 8001 --no-enable-prefix-caching &
+  wait -n
+  EOF
+
+bench: |
+  bash <<'EOF'
+  until curl -sf localhost:8001/health >/dev/null; do sleep 5; done
+  status=0
+  for name in cache-on:8000 cache-off:8001; do
+    run=${name%%:*}
+    port=${name##*:}
+    aiperf profile \
+      --model Qwen/Qwen3-8B --tokenizer Qwen/Qwen3-8B \
+      --url "localhost:$port" --endpoint-type chat --streaming \
+      --use-server-token-count --ui-type none --random-seed 42 \
+      --isl 1024 --isl-stddev 0 --osl 128 --osl-stddev 0 \
+      --extra-inputs '{"ignore_eos": true, "min_tokens": 128}' \
+      --conversation-num 24 --conversation-turn-mean 6 --conversation-turn-stddev 0 \
+      --concurrency 8 \
+      --artifact-dir "artifacts/$run" || status=1
+  done
+  python /opt/workshop/summarize.py table --out summary.md \
+    "cache on=artifacts/cache-on" "cache off=artifacts/cache-off" || status=1
+  python /opt/workshop/summarize.py turns --out turns.md \
+    "cache on=artifacts/cache-on" "cache off=artifacts/cache-off" || status=1
+  exit $status
+  EOF
