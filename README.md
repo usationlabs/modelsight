@@ -24,6 +24,11 @@ uv run ms run -f examples/qwen27b-fp8.yaml            # run the experiment
 uv run ms run -f examples/qwen27b-fp8.yaml --dry-run  # print what would run, launch nothing
 ```
 
+## Examples
+
+- [`examples/aiperf-workshop`](examples/aiperf-workshop/README.md): five short experiments on one vLLM server, each showing one AIPerf capability (concurrency, request rate and goodput, arrival patterns, sessions, shared prefixes).
+- [`examples/kv-transfer`](examples/kv-transfer): experiments on fetching KV cache blocks between vLLM engines, with AIPerf as the load generator.
+
 ## The experiment file
 
 ```yaml

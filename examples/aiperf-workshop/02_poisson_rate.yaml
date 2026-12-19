@@ -1,0 +1,74 @@
+# 02: what request rate can the server take while users stay happy?
+#
+# AIPerf capabilities: --request-rate and --goodput. A request rate is an open
+# loop: AIPerf sends requests on a schedule (Poisson, by default) whether or not
+# earlier ones have finished, like users who arrive on their own. When the rate
+# is above what the server can finish, a queue builds and latency climbs without
+# limit. A concurrency run (01) cannot show that, because it never sends more
+# than N at a time.
+#
+# --goodput names a service level, here "first token in 500 ms and 30 ms between
+# tokens". AIPerf then reports the fraction of requests that met it, so the
+# answer is not "the server did X requests/s" but "X requests/s stayed within the
+# target". The two thresholds are starting points: change them to your own
+# target and rerun.
+#
+# The run first measures capacity with a burst, then sends Poisson traffic at
+# 25%, 50%, 75%, 90% and 110% of it. Below capacity the good fraction should
+# stay near 100%; past it, it falls, because requests wait in the queue.
+#
+# Prepare once, with no GPU:  uv run ms build -f examples/aiperf-workshop/02_poisson_rate.yaml
+# Run:                        uv run ms run -f examples/aiperf-workshop/02_poisson_rate.yaml
+target: modal
+gpu: A100-80GB
+dockerfile: Dockerfile
+secrets: [HF_TOKEN]
+
+cache:
+  prefetch: [Qwen/Qwen3-8B]
+
+ready_url: http://localhost:8000/health
+ready_timeout: 20m
+timeout: 1h
+
+report:
+  - pip show vllm | grep -i '^version'
+  - nvidia-smi --query-gpu=name,driver_version --format=csv
+
+server: >-
+  vllm serve Qwen/Qwen3-8B
+  --port 8000
+  --max-model-len 16384
+  --max-num-seqs 32
+  --gpu-memory-utilization 0.90
+
+bench: |
+  bash <<'EOF'
+  common=(
+    --model Qwen/Qwen3-8B --tokenizer Qwen/Qwen3-8B
+    --url localhost:8000 --endpoint-type chat --streaming
+    --use-server-token-count --ui-type none --random-seed 42
+    --isl 1024 --isl-stddev 0 --osl 128 --osl-stddev 0
+    --extra-inputs '{"ignore_eos": true, "min_tokens": 128}'
+    --warmup-request-count 8
+  )
+  status=0
+  # Capacity first: a burst of 64 users shows how many requests/s this server
+  # can finish. The loads below are fractions of that number, so the experiment
+  # makes sense on any GPU.
+  aiperf profile "${common[@]}" --concurrency 64 --request-count 256 \
+    --artifact-dir artifacts/capacity || exit 1
+  capacity=$(python /opt/workshop/summarize.py capacity artifacts/capacity) || exit 1
+  echo "capacity: $capacity requests/s"
+  runs=("capacity burst=artifacts/capacity")
+  for fraction in 0.25 0.5 0.75 0.9 1.1; do
+    rate=$(python -c "print(round($capacity * $fraction, 3))")
+    aiperf profile "${common[@]}" \
+      --request-rate "$rate" --arrival-pattern poisson --request-count 300 \
+      --goodput "time_to_first_token:500 inter_token_latency:30" \
+      --artifact-dir "artifacts/rate-$fraction" || status=1
+    runs+=("${fraction}x capacity ($rate/s)=artifacts/rate-$fraction")
+  done
+  python /opt/workshop/summarize.py table --out summary.md "${runs[@]}" || status=1
+  exit $status
+  EOF
